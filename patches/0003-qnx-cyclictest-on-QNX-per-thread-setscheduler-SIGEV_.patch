@@ -1,0 +1,118 @@
+From decf73c9565596ec13dae9b2b5c9fd79beffdf66 Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:15:32 -0800
+Subject: [PATCH 03/11] qnx: cyclictest on QNX (per-thread setscheduler,
+ SIGEV_SIGNAL_THREAD timers, no RLIMIT_RTPRIO, SMI, tracemark or
+ /proc/loadavg)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cyclictest/cyclictest.c | 36 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/src/cyclictest/cyclictest.c b/src/cyclictest/cyclictest.c
+index 58b56bc..c4b04ee 100644
+--- a/src/cyclictest/cyclictest.c
++++ b/src/cyclictest/cyclictest.c
+@@ -57,7 +57,9 @@
+ #define CLOCK_AUX 16
+ #endif
+ 
++#ifndef __QNX__
+ #define sigev_notify_thread_id _sigev_un._tid
++#endif
+ 
+ #ifdef __UCLIBC__
+ #define MAKE_PROCESS_CPUCLOCK(pid, clock) \
+@@ -468,6 +470,9 @@ enum {
+  */
+ static int raise_soft_prio(int policy, const struct sched_param *param)
+ {
++#ifndef RLIMIT_RTPRIO	/* QNX: no RLIMIT_RTPRIO; priority is limited by the PROCMGR_AID_PRIORITY ability */
++	return -1;
++#else
+ 	int err;
+ 	int policy_max;	/* max for scheduling policy such as SCHED_FIFO */
+ 	int soft_max;
+@@ -509,6 +514,7 @@ static int raise_soft_prio(int policy, const struct sched_param *param)
+ 	}
+ 
+ 	return err;
++#endif
+ }
+ 
+ /*
+@@ -521,6 +527,14 @@ static int setscheduler(pid_t pid, int policy, const struct sched_param *param)
+ 	int err = 0;
+ 
+ try_again:
++#ifdef __QNX__
++	/* QNX: sched_setscheduler(0, ...) is per process; Linux means the calling thread. */
++	if (pid == 0) {
++		err = pthread_setschedparam(pthread_self(), policy, param);
++		if (err)
++			errno = err;
++	} else
++#endif
+ 	err = sched_setscheduler(pid, policy, param);
+ 	if (err) {
+ 		err = errno;
+@@ -680,9 +694,14 @@ static void *timerthread(void *param)
+ 	sigprocmask(SIG_BLOCK, &sigset, NULL);
+ 
+ 	if (par->mode == MODE_CYCLIC) {
++#ifdef __QNX__
++		/* QNX: SIGEV_SIGNAL_THREAD delivers to the thread that creates the timer. */
++		SIGEV_SIGNAL_THREAD_INIT(&sigev, par->signal, 0, SI_MINAVAIL);
++#else
+ 		sigev.sigev_notify = SIGEV_THREAD_ID | SIGEV_SIGNAL;
+ 		sigev.sigev_signo = par->signal;
+ 		sigev.sigev_notify_thread_id = stat->tid;
++#endif
+ 		if (timer_create(par->clock, &sigev, &timer))
+ 			fatal("timerthread%d: failed to create timer for clock %d, errno: %d\n",
+ 			      par->cpu, par->clock, errno);
+@@ -1376,14 +1395,21 @@ static void process_options(int argc, char *argv[], int max_cpus)
+ 		case OPT_LAPTOP:
+ 			laptop = 1; break;
+ 		case OPT_SMI:
+-#ifdef ARCH_HAS_SMI_COUNTER
++#ifdef __QNX__
++			fatal("--smi is not available on QNX (no MSR device)\n");
++#elif defined(ARCH_HAS_SMI_COUNTER)
+ 			smi = 1;
+ #else
+ 			fatal("--smi is not available on your arch\n");
+ #endif
+ 			break;
+ 		case OPT_TRACEMARK:
+-			trace_marker = 1; break;
++#ifdef __QNX__
++			warn("--tracemark: QNX has no ftrace marker file; ignored (use tracelogger for kernel traces)\n");
++#else
++			trace_marker = 1;
++#endif
++			break;
+ 		case OPT_DEEPEST_IDLE_STATE:
+ 			deepest_idle_state = atoi(optarg);
+ 			break;
+@@ -2287,10 +2313,16 @@ int main(int argc, char **argv)
+ 				slash = policystr2 = "";
+ 		}
+ 		if (!verbose && !quiet) {
++#ifdef __QNX__
++			/* QNX has no /proc/loadavg */
++			strcpy(lavg, "n/a");
++			(void)fd; (void)len;
++#else
+ 			fd = open("/proc/loadavg", O_RDONLY, 0666);
+ 			len = read(fd, &lavg, 255);
+ 			close(fd);
+ 			lavg[len-1] = 0x0;
++#endif
+ 			printf("policy: %s%s%s: loadavg: %s          \n\n",
+ 			       policystr, slash, policystr2, lavg);
+ 		}
+-- 
+2.53.0
+

@@ -1,0 +1,6 @@
+$ ./cyclictest -m -p 80 -q -t1 -i 1000 -l 10000 --qnx-hrt
+WARN: stat /dev/cpu_dma_latency failed: No such file or directory
+# QNX high-resolution timers: tolerance 1 ns (was 0 ns)
+# QNX clock period: 100000 ns
+T: 0 (    2) P:80 I:1000 C:  10000 Min:      6 Act:  107 Avg:  309 Max:   31708
+exit 0

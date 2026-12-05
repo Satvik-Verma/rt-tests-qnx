@@ -1,0 +1,120 @@
+From fee5dceb8bcbc9f5815a60dccedf9d7e951912e9 Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:32:01 -0800
+Subject: [PATCH 07/11] qnx: cyclictest --qnx-hrt, high-resolution timers
+ through a 1 ns timer tolerance for clock_nanosleep and the pulse timer
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cyclictest/cyclictest.8 |  8 ++++++++
+ src/cyclictest/cyclictest.c | 33 ++++++++++++++++++++++++++++++++-
+ 2 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/src/cyclictest/cyclictest.8 b/src/cyclictest/cyclictest.8
+index beaf7e7..56ba35e 100644
+--- a/src/cyclictest/cyclictest.8
++++ b/src/cyclictest/cyclictest.8
+@@ -128,6 +128,14 @@ with a message giving the procnto \-C value (tick frequency in Hz) to boot with
+ and the current tick is printed at the start of every run.
+ .
+ .TP
++.B \-\-qnx\-hrt
++QNX only. Use high-resolution timers: set a 1 ns timer tolerance, as the process default
++with procmgr_timer_tolerance() (this covers clock_nanosleep) and on the \-\-qnx\-pulse timer
++with TimerSettime(TIMER_TOLERANCE). Wake-ups are then programmed on the timer hardware
++instead of being rounded to the system tick. Needs the PROCMGR_AID_HIGH_RESOLUTION_TIMER
++ability (root has it).
++.
++.TP
+ .B \-\-qnx\-pulse
+ QNX only. Each measurement thread creates a private channel and a periodic kernel timer
+ (ChannelCreate, ConnectAttach, TimerCreate with a SIGEV_PULSE event at the thread's own
+diff --git a/src/cyclictest/cyclictest.c b/src/cyclictest/cyclictest.c
+index 02c3d1c..a7e9446 100644
+--- a/src/cyclictest/cyclictest.c
++++ b/src/cyclictest/cyclictest.c
+@@ -115,6 +115,9 @@ extern int clock_nanosleep(clockid_t __clock_id, int __flags,
+ #define QNX_PULSE_CODE	(_PULSE_CODE_MINAVAIL + 1)
+ /* --clock-period: the QNX system tick for this run, restored at exit. */
+ static unsigned long qnx_clock_period;
++/* --qnx-hrt: high-resolution timers (tolerance below the tick) */
++static int qnx_hrt;
++#include <sys/procmgr.h>
+ #endif
+ 
+ #define TIMER_RELTIME		0
+@@ -811,6 +814,13 @@ static void *timerthread(void *param)
+ 		/* Absolute first expiry at 'next', then periodic: no re-arming in the loop. */
+ 		it.nsec = (uint64_t)next.tv_sec * NSEC_PER_SEC + next.tv_nsec;
+ 		it.interval_nsec = (uint64_t)interval.tv_sec * NSEC_PER_SEC + interval.tv_nsec;
++		if (qnx_hrt) {
++			struct _itimer tol = { .nsec = 1, .interval_nsec = 0 };
++
++			if (TimerSettime(pulse_timer, TIMER_TOLERANCE, &tol, NULL) == -1)
++				fatal("timerthread%d: TimerSettime(TIMER_TOLERANCE) failed: %s\n",
++				      par->cpu, strerror(errno));
++		}
+ 		if (TimerSettime(pulse_timer, TIMER_ABSTIME, &it, NULL) == -1)
+ 			fatal("timerthread%d: TimerSettime failed: %s\n", par->cpu, strerror(errno));
+ 	}
+@@ -1134,6 +1144,8 @@ static void display_help(int error)
+ #ifdef __QNX__
+ 	       "         --clock-period=NS QNX: set the system clock period (tick) to NS nanoseconds\n"
+ 	       "                           for the run, e.g. 100000; the old value is restored at exit\n"
++	       "         --qnx-hrt         QNX: high-resolution timers (tolerance 1 ns): wake-ups use\n"
++	       "                           the timer hardware instead of the system tick\n"
+ 	       "         --qnx-pulse       QNX: wait for a periodic kernel timer pulse on a private\n"
+ 	       "                           channel (TimerCreate + MsgReceivePulse) instead of\n"
+ 	       "                           clock_nanosleep; the pulse runs at the thread's priority\n"
+@@ -1235,7 +1247,7 @@ enum option_values {
+ 	OPT_DBGCYCLIC, OPT_POLICY, OPT_HELP, OPT_NUMOPTS,
+ 	OPT_ALIGNED, OPT_SECALIGNED, OPT_LAPTOP, OPT_SMI,
+ 	OPT_TRACEMARK, OPT_POSIX_TIMERS, OPT_DEEPEST_IDLE_STATE,
+-	OPT_QNX_PULSE, OPT_CLOCK_PERIOD,
++	OPT_QNX_PULSE, OPT_CLOCK_PERIOD, OPT_QNX_HRT,
+ };
+ 
+ /* Process commandline options */
+@@ -1294,6 +1306,7 @@ static void process_options(int argc, char *argv[], int max_cpus)
+ 			{"deepest-idle-state", required_argument,	NULL, OPT_DEEPEST_IDLE_STATE },
+ 			{"qnx-pulse",        no_argument,       NULL, OPT_QNX_PULSE },
+ 			{"clock-period",     required_argument, NULL, OPT_CLOCK_PERIOD },
++			{"qnx-hrt",          no_argument,       NULL, OPT_QNX_HRT },
+ 			{NULL, 0, NULL, 0 },
+ 		};
+ 		int c = getopt_long(argc, argv, "a::A::b:c:d:D:F:h:H:i:l:MNo:p:mqrRsSt::uvx",
+@@ -1504,6 +1517,13 @@ static void process_options(int argc, char *argv[], int max_cpus)
+ 		case OPT_DEEPEST_IDLE_STATE:
+ 			deepest_idle_state = atoi(optarg);
+ 			break;
++		case OPT_QNX_HRT:
++#ifdef __QNX__
++			qnx_hrt = 1;
++#else
++			fatal("--qnx-hrt is only available on QNX\n");
++#endif
++			break;
+ 		case OPT_CLOCK_PERIOD:
+ #ifdef __QNX__
+ 			qnx_clock_period = strtoul(optarg, NULL, 10);
+@@ -1637,6 +1657,17 @@ static void qnx_set_clock_period(void)
+ 
+ 	if (ClockPeriod(CLOCK_REALTIME, NULL, &qnx_old_period, 0) == -1)
+ 		fatal("ClockPeriod (read) failed: %s\n", strerror(errno));
++	if (qnx_hrt) {
++		/* The default tolerance covers the implicit timer of clock_nanosleep()
++		 * (TimerTimeout); 1 ns below the tick makes it a high-resolution timer. */
++		uint64_t tol = 1, old = 0;
++
++		if (procmgr_timer_tolerance(0, &tol, &old) == -1)
++			fatal("procmgr_timer_tolerance failed: %s (needs the HIGH_RESOLUTION_TIMER ability, root has it)\n",
++			      strerror(errno));
++		printf("# QNX high-resolution timers: tolerance %llu ns (was %llu ns)\n",
++		       (unsigned long long)tol, (unsigned long long)old);
++	}
+ 	if (!qnx_clock_period) {
+ 		printf("# QNX clock period: %lu ns\n", (unsigned long)qnx_old_period.nsec);
+ 		return;
+-- 
+2.53.0
+

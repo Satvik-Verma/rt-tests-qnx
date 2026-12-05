@@ -1,0 +1,49 @@
+From 26023d14d73dbdb47d5a527c8bf2741c1ca41315 Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:31:42 -0800
+Subject: [PATCH 06/11] qnx: --clock-period explains that QNX 8.0 fixes the
+ tick at boot (procnto -C) when ClockPeriod() returns ENOTSUP
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cyclictest/cyclictest.8 | 3 +++
+ src/cyclictest/cyclictest.c | 7 ++++++-
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/cyclictest/cyclictest.8 b/src/cyclictest/cyclictest.8
+index 403ff17..beaf7e7 100644
+--- a/src/cyclictest/cyclictest.8
++++ b/src/cyclictest/cyclictest.8
+@@ -123,6 +123,9 @@ clock_nanosleep, fire on) to NS nanoseconds for this run with ClockPeriod(), pri
+ old and new values, and restore the old value at exit (also after SIGINT or SIGTERM).
+ The QNX default is 1 ms, which dominates measured latency; use 100000 (100 us) or lower
+ for a fair comparison with Linux high-resolution timers. Needs root.
++QNX OS 8.0 no longer lets ClockPeriod() change the tick at run time: there the option stops
++with a message giving the procnto \-C value (tick frequency in Hz) to boot with instead,
++and the current tick is printed at the start of every run.
+ .
+ .TP
+ .B \-\-qnx\-pulse
+diff --git a/src/cyclictest/cyclictest.c b/src/cyclictest/cyclictest.c
+index f4534ad..02c3d1c 100644
+--- a/src/cyclictest/cyclictest.c
++++ b/src/cyclictest/cyclictest.c
+@@ -1643,9 +1643,14 @@ static void qnx_set_clock_period(void)
+ 	}
+ 	want.nsec = qnx_clock_period;
+ 	want.fract = 0;
+-	if (ClockPeriod(CLOCK_REALTIME, &want, NULL, 0) == -1)
++	if (ClockPeriod(CLOCK_REALTIME, &want, NULL, 0) == -1) {
++		if (errno == ENOTSUP)	/* QNX 8.0: the tick is fixed at boot */
++			fatal("QNX %s cannot change the tick at run time (ClockPeriod: %s).\n"
++			      "       Boot procnto with -C %lu (Hz) for a %lu ns tick, or use --qnx-hrt.\n",
++			      "8.0+", strerror(errno), 1000000000UL / qnx_clock_period, qnx_clock_period);
+ 		fatal("ClockPeriod (set %lu ns) failed: %s (needs root)\n",
+ 		      qnx_clock_period, strerror(errno));
++	}
+ 	qnx_period_changed = 1;
+ 	atexit(qnx_restore_clock_period);
+ 	ClockPeriod(CLOCK_REALTIME, NULL, &now, 0);
+-- 
+2.53.0
+

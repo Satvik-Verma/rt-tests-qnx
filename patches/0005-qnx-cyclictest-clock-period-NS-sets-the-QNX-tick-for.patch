@@ -1,0 +1,155 @@
+From 8e8dfc615e37b156142a1ea76436b1d0cd426a62 Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:27:52 -0800
+Subject: [PATCH 05/11] qnx: cyclictest --clock-period=NS sets the QNX tick for
+ the run with ClockPeriod() and restores it at exit; print the tick instead of
+ the Linux hrtimer warning
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cyclictest/cyclictest.8 |  8 +++++
+ src/cyclictest/cyclictest.c | 65 ++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 72 insertions(+), 1 deletion(-)
+
+diff --git a/src/cyclictest/cyclictest.8 b/src/cyclictest/cyclictest.8
+index 2add4e9..403ff17 100644
+--- a/src/cyclictest/cyclictest.8
++++ b/src/cyclictest/cyclictest.8
+@@ -117,6 +117,14 @@ For more information on the Linux implementation of such clocks, check
+ Use POSIX timers instead of clock_nanosleep.
+ .
+ .TP
++.B \-\-clock\-period=NS
++QNX only. Set the system clock period (the tick that all QNX timers, including
++clock_nanosleep, fire on) to NS nanoseconds for this run with ClockPeriod(), print the
++old and new values, and restore the old value at exit (also after SIGINT or SIGTERM).
++The QNX default is 1 ms, which dominates measured latency; use 100000 (100 us) or lower
++for a fair comparison with Linux high-resolution timers. Needs root.
++.
++.TP
+ .B \-\-qnx\-pulse
+ QNX only. Each measurement thread creates a private channel and a periodic kernel timer
+ (ChannelCreate, ConnectAttach, TimerCreate with a SIGEV_PULSE event at the thread's own
+diff --git a/src/cyclictest/cyclictest.c b/src/cyclictest/cyclictest.c
+index 0f3a003..f4534ad 100644
+--- a/src/cyclictest/cyclictest.c
++++ b/src/cyclictest/cyclictest.c
+@@ -113,6 +113,8 @@ extern int clock_nanosleep(clockid_t __clock_id, int __flags,
+ #include <sys/neutrino.h>
+ #include <sys/siginfo.h>
+ #define QNX_PULSE_CODE	(_PULSE_CODE_MINAVAIL + 1)
++/* --clock-period: the QNX system tick for this run, restored at exit. */
++static unsigned long qnx_clock_period;
+ #endif
+ 
+ #define TIMER_RELTIME		0
+@@ -1130,6 +1132,8 @@ static void display_help(int error)
+ 	       "	 --dbg_cyclictest  print info useful for debugging cyclictest\n"
+ 	       "-x	 --posix_timers    use POSIX timers instead of clock_nanosleep.\n"
+ #ifdef __QNX__
++	       "         --clock-period=NS QNX: set the system clock period (tick) to NS nanoseconds\n"
++	       "                           for the run, e.g. 100000; the old value is restored at exit\n"
+ 	       "         --qnx-pulse       QNX: wait for a periodic kernel timer pulse on a private\n"
+ 	       "                           channel (TimerCreate + MsgReceivePulse) instead of\n"
+ 	       "                           clock_nanosleep; the pulse runs at the thread's priority\n"
+@@ -1231,7 +1235,7 @@ enum option_values {
+ 	OPT_DBGCYCLIC, OPT_POLICY, OPT_HELP, OPT_NUMOPTS,
+ 	OPT_ALIGNED, OPT_SECALIGNED, OPT_LAPTOP, OPT_SMI,
+ 	OPT_TRACEMARK, OPT_POSIX_TIMERS, OPT_DEEPEST_IDLE_STATE,
+-	OPT_QNX_PULSE,
++	OPT_QNX_PULSE, OPT_CLOCK_PERIOD,
+ };
+ 
+ /* Process commandline options */
+@@ -1289,6 +1293,7 @@ static void process_options(int argc, char *argv[], int max_cpus)
+ 			{"posix_timers",     no_argument,	NULL, OPT_POSIX_TIMERS },
+ 			{"deepest-idle-state", required_argument,	NULL, OPT_DEEPEST_IDLE_STATE },
+ 			{"qnx-pulse",        no_argument,       NULL, OPT_QNX_PULSE },
++			{"clock-period",     required_argument, NULL, OPT_CLOCK_PERIOD },
+ 			{NULL, 0, NULL, 0 },
+ 		};
+ 		int c = getopt_long(argc, argv, "a::A::b:c:d:D:F:h:H:i:l:MNo:p:mqrRsSt::uvx",
+@@ -1499,6 +1504,15 @@ static void process_options(int argc, char *argv[], int max_cpus)
+ 		case OPT_DEEPEST_IDLE_STATE:
+ 			deepest_idle_state = atoi(optarg);
+ 			break;
++		case OPT_CLOCK_PERIOD:
++#ifdef __QNX__
++			qnx_clock_period = strtoul(optarg, NULL, 10);
++			if (qnx_clock_period == 0)
++				fatal("--clock-period needs a period in nanoseconds\n");
++#else
++			fatal("--clock-period is only available on QNX\n");
++#endif
++			break;
+ 		case OPT_QNX_PULSE:
+ #ifdef __QNX__
+ 			use_nanosleep = MODE_QNX_PULSE;
+@@ -1597,6 +1611,49 @@ static void process_options(int argc, char *argv[], int max_cpus)
+ 	}
+ }
+ 
++#ifdef __QNX__
++static struct _clockperiod qnx_old_period;
++static int qnx_period_changed;
++
++static void qnx_restore_clock_period(void)
++{
++	struct _clockperiod now;
++
++	if (!qnx_period_changed)
++		return;
++	qnx_period_changed = 0;
++	if (ClockPeriod(CLOCK_REALTIME, &qnx_old_period, NULL, 0) == -1) {
++		warn("could not restore the clock period to %lu ns: %s\n",
++		     (unsigned long)qnx_old_period.nsec, strerror(errno));
++		return;
++	}
++	ClockPeriod(CLOCK_REALTIME, NULL, &now, 0);
++	printf("# QNX clock period restored: %lu ns\n", (unsigned long)now.nsec);
++}
++
++static void qnx_set_clock_period(void)
++{
++	struct _clockperiod want, now;
++
++	if (ClockPeriod(CLOCK_REALTIME, NULL, &qnx_old_period, 0) == -1)
++		fatal("ClockPeriod (read) failed: %s\n", strerror(errno));
++	if (!qnx_clock_period) {
++		printf("# QNX clock period: %lu ns\n", (unsigned long)qnx_old_period.nsec);
++		return;
++	}
++	want.nsec = qnx_clock_period;
++	want.fract = 0;
++	if (ClockPeriod(CLOCK_REALTIME, &want, NULL, 0) == -1)
++		fatal("ClockPeriod (set %lu ns) failed: %s (needs root)\n",
++		      qnx_clock_period, strerror(errno));
++	qnx_period_changed = 1;
++	atexit(qnx_restore_clock_period);
++	ClockPeriod(CLOCK_REALTIME, NULL, &now, 0);
++	printf("# QNX clock period: %lu ns -> %lu ns (asked %lu)\n",
++	       (unsigned long)qnx_old_period.nsec, (unsigned long)now.nsec, qnx_clock_period);
++}
++#endif
++
+ static int check_timer(void)
+ {
+ 	struct timespec ts;
+@@ -2144,8 +2201,14 @@ int main(int argc, char **argv)
+ 	if (tracelimit && trace_marker)
+ 		enable_trace_mark();
+ 
++#ifdef __QNX__
++	/* QNX timers fire on the system tick, so clock_getres() reports the tick, not 1 ns:
++	 * show the tick (set it with --clock-period) instead of the Linux hrtimer warning. */
++	qnx_set_clock_period();
++#else
+ 	if (check_timer())
+ 		warn("High resolution timers not available\n");
++#endif
+ 
+ 	if (check_clock_resolution) {
+ 		uint64_t diff;
+-- 
+2.53.0
+

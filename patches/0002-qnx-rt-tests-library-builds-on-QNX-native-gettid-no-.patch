@@ -1,0 +1,68 @@
+From 1bd51a90bc15c4367279a9fca21eb57ed03eb026 Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:15:32 -0800
+Subject: [PATCH 02/11] qnx: rt-tests library builds on QNX (native gettid, no
+ sched_setattr/SCHED_DEADLINE)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/lib/rt-sched.c | 11 +++++++++++
+ src/lib/rt-utils.c |  2 ++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/src/lib/rt-sched.c b/src/lib/rt-sched.c
+index 8023bc7..f7a8140 100644
+--- a/src/lib/rt-sched.c
++++ b/src/lib/rt-sched.c
+@@ -10,6 +10,7 @@
+    replaced by a proper implemenation of this API. */
+ 
+ #include <unistd.h>
++#include <errno.h>
+ #include <sys/syscall.h>
+ 
+ #include "rt-sched.h"
+@@ -18,7 +19,12 @@ int sched_setattr(pid_t pid,
+ 		  const struct sched_attr *attr,
+ 		  unsigned int flags)
+ {
++#ifdef __QNX__	/* no SCHED_DEADLINE on QNX */
++	errno = ENOSYS;
++	return -1;
++#else
+ 	return syscall(__NR_sched_setattr, pid, attr, flags);
++#endif
+ }
+ 
+ int sched_getattr(pid_t pid,
+@@ -26,5 +32,10 @@ int sched_getattr(pid_t pid,
+ 		  unsigned int size,
+ 		  unsigned int flags)
+ {
++#ifdef __QNX__
++	errno = ENOSYS;
++	return -1;
++#else
+ 	return syscall(__NR_sched_getattr, pid, attr, size, flags);
++#endif
+ }
+diff --git a/src/lib/rt-utils.c b/src/lib/rt-utils.c
+index aa70c78..1b1c5c7 100644
+--- a/src/lib/rt-utils.c
++++ b/src/lib/rt-utils.c
+@@ -288,10 +288,12 @@ uint32_t string_to_policy(const char *str)
+ 	return 0;
+ }
+ 
++#ifndef __QNX__	/* QNX has gettid() in <sys/process.h> */
+ pid_t gettid(void)
+ {
+ 	return syscall(SYS_gettid);
+ }
++#endif
+ 
+ /*
+  * parse an input value as a base10 value followed by an optional
+-- 
+2.53.0
+

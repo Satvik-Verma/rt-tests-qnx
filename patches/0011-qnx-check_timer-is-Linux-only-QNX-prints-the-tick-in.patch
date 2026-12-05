@@ -1,0 +1,34 @@
+From 39787de297d4cd967a7daf37941d07db1668d024 Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 09:00:26 -0800
+Subject: [PATCH 11/11] qnx: check_timer() is Linux-only (QNX prints the tick
+ instead)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cyclictest/cyclictest.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/cyclictest/cyclictest.c b/src/cyclictest/cyclictest.c
+index 8a896aa..9a4fd59 100644
+--- a/src/cyclictest/cyclictest.c
++++ b/src/cyclictest/cyclictest.c
+@@ -1707,6 +1707,7 @@ static void qnx_set_clock_period(void)
+ }
+ #endif
+ 
++#ifndef __QNX__
+ static int check_timer(void)
+ {
+ 	struct timespec ts;
+@@ -1716,6 +1717,7 @@ static int check_timer(void)
+ 
+ 	return (ts.tv_sec != 0 || ts.tv_nsec != 1);
+ }
++#endif
+ 
+ static void sighand(int sig)
+ {
+-- 
+2.53.0
+

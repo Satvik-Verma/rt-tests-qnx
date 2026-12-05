@@ -1,0 +1,215 @@
+From 30595fcac13956356dbe422b8f37fe1453b04b3f Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:27:26 -0800
+Subject: [PATCH 04/11] qnx: cyclictest --qnx-pulse, periodic kernel timer
+ delivered as a pulse and received with MsgReceivePulse
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cyclictest/cyclictest.8 |  9 ++++
+ src/cyclictest/cyclictest.c | 96 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 105 insertions(+)
+
+diff --git a/src/cyclictest/cyclictest.8 b/src/cyclictest/cyclictest.8
+index fc6121a..2add4e9 100644
+--- a/src/cyclictest/cyclictest.8
++++ b/src/cyclictest/cyclictest.8
+@@ -117,6 +117,15 @@ For more information on the Linux implementation of such clocks, check
+ Use POSIX timers instead of clock_nanosleep.
+ .
+ .TP
++.B \-\-qnx\-pulse
++QNX only. Each measurement thread creates a private channel and a periodic kernel timer
++(ChannelCreate, ConnectAttach, TimerCreate with a SIGEV_PULSE event at the thread's own
++priority, TimerSettime with an absolute first expiry and the interval as period) and waits
++for each expiry in MsgReceivePulse instead of clock_nanosleep. This is how QNX applications
++usually run periodic work. Latency is measured the same way: the time the thread runs
++after the expiry it waited for. Pulses left queued by an overrun are dropped and counted.
++.
++.TP
+ .B \-s, \-\-system
+ Use sys_nanosleep and sys_setitimer instead of posix timers. Note, that \-s
+ can only be used with one thread because itimers are per process and not
+diff --git a/src/cyclictest/cyclictest.c b/src/cyclictest/cyclictest.c
+index c4b04ee..0f3a003 100644
+--- a/src/cyclictest/cyclictest.c
++++ b/src/cyclictest/cyclictest.c
+@@ -107,6 +107,13 @@ extern int clock_nanosleep(clockid_t __clock_id, int __flags,
+ #define MODE_SYS_ITIMER		2
+ #define MODE_SYS_NANOSLEEP	3
+ #define MODE_SYS_OFFSET		2
++#define MODE_QNX_PULSE		5	/* QNX: periodic kernel timer -> pulse -> MsgReceivePulse */
++
++#ifdef __QNX__
++#include <sys/neutrino.h>
++#include <sys/siginfo.h>
++#define QNX_PULSE_CODE	(_PULSE_CODE_MINAVAIL + 1)
++#endif
+ 
+ #define TIMER_RELTIME		0
+ 
+@@ -670,6 +677,11 @@ static void *timerthread(void *param)
+ 	cpu_set_t mask;
+ 	pthread_t thread;
+ 	unsigned long smi_now, smi_old = 0;
++#ifdef __QNX__
++	int pulse_chid = -1, pulse_coid = -1, pulse_timer = -1;
++	struct _pulse pulse;
++	unsigned long pulse_stale = 0;
++#endif
+ 
+ 	/* if we're running in numa mode, set our memory node */
+ 	if (par->node != -1)
+@@ -708,6 +720,27 @@ static void *timerthread(void *param)
+ 		tspec.it_interval = interval;
+ 	}
+ 
++#ifdef __QNX__
++	if (par->mode == MODE_QNX_PULSE) {
++		struct sigevent pev;
++
++		/* A private channel per thread; the kernel timer delivers a pulse at the
++		 * thread's own priority, so the receive runs as if the thread were woken directly. */
++		pulse_chid = ChannelCreate(_NTO_CHF_PRIVATE);
++		if (pulse_chid == -1)
++			fatal("timerthread%d: ChannelCreate failed: %s\n", par->cpu, strerror(errno));
++		pulse_coid = ConnectAttach(0, 0, pulse_chid, _NTO_SIDE_CHANNEL, 0);
++		if (pulse_coid == -1)
++			fatal("timerthread%d: ConnectAttach failed: %s\n", par->cpu, strerror(errno));
++		SIGEV_PULSE_INIT(&pev, pulse_coid,
++				 par->prio ? par->prio : SIGEV_PULSE_PRIO_INHERIT, QNX_PULSE_CODE, 0);
++		pulse_timer = TimerCreate(par->clock, &pev);
++		if (pulse_timer == -1)
++			fatal("timerthread%d: TimerCreate failed for clock %d: %s\n",
++			      par->cpu, par->clock, strerror(errno));
++	}
++#endif
++
+ 	memset(&schedp, 0, sizeof(schedp));
+ 	schedp.sched_priority = par->prio;
+ 	if (setscheduler(0, par->policy, &schedp))
+@@ -769,6 +802,18 @@ static void *timerthread(void *param)
+ 		timer_settime(timer, par->timermode, &tspec, NULL);
+ 	}
+ 
++#ifdef __QNX__
++	if (par->mode == MODE_QNX_PULSE) {
++		struct _itimer it;
++
++		/* Absolute first expiry at 'next', then periodic: no re-arming in the loop. */
++		it.nsec = (uint64_t)next.tv_sec * NSEC_PER_SEC + next.tv_nsec;
++		it.interval_nsec = (uint64_t)interval.tv_sec * NSEC_PER_SEC + interval.tv_nsec;
++		if (TimerSettime(pulse_timer, TIMER_ABSTIME, &it, NULL) == -1)
++			fatal("timerthread%d: TimerSettime failed: %s\n", par->cpu, strerror(errno));
++	}
++#endif
++
+ 	if (par->mode == MODE_SYS_ITIMER) {
+ 		itimer.it_interval.tv_sec = interval.tv_sec;
+ 		itimer.it_interval.tv_usec = interval.tv_nsec / 1000;
+@@ -821,6 +866,16 @@ static void *timerthread(void *param)
+ 			}
+ 			break;
+ 
++#ifdef __QNX__
++		case MODE_QNX_PULSE:
++			if (MsgReceivePulse(pulse_chid, &pulse, sizeof(pulse), NULL) == -1) {
++				if (errno != EINTR)
++					warn("MsgReceivePulse failed: %s\n", strerror(errno));
++				goto out;
++			}
++			break;
++#endif
++
+ 		case MODE_SYS_NANOSLEEP:
+ 			ret = clock_gettime(par->clock, &now);
+ 			if (ret != 0) {
+@@ -925,6 +980,20 @@ static void *timerthread(void *param)
+ 			next.tv_nsec += interval.tv_nsec;
+ 			tsnorm(&next);
+ 		}
++#ifdef __QNX__
++		/* Periods skipped above (an overrun) left their pulses queued; they belong
++		 * to expiries already in the past, so drop them instead of measuring them. */
++		if (par->mode == MODE_QNX_PULSE) {
++			uint64_t zero = 0;
++
++			for (;;) {
++				TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &zero, NULL);
++				if (MsgReceivePulse(pulse_chid, &pulse, sizeof(pulse), NULL) == -1)
++					break;
++				pulse_stale++;
++			}
++		}
++#endif
+ 
+ 		if (par->max_cycles && par->max_cycles == stat->cycles)
+ 			break;
+@@ -944,6 +1013,16 @@ out:
+ 
+ 	if (par->mode == MODE_CYCLIC)
+ 		timer_delete(timer);
++#ifdef __QNX__
++	if (pulse_timer != -1)
++		TimerDestroy(pulse_timer);
++	if (pulse_coid != -1)
++		ConnectDetach(pulse_coid);
++	if (pulse_chid != -1)
++		ChannelDestroy(pulse_chid);
++	if (pulse_stale)
++		warn("thread %d: %lu timer pulses dropped after overruns\n", par->tnum, pulse_stale);
++#endif
+ 
+ 	if (par->mode == MODE_SYS_ITIMER) {
+ 		itimer.it_value.tv_sec = 0;
+@@ -1050,6 +1129,11 @@ static void display_help(int error)
+ 	       "                           format: n:c:v n=tasknum c=count v=value in us\n"
+ 	       "	 --dbg_cyclictest  print info useful for debugging cyclictest\n"
+ 	       "-x	 --posix_timers    use POSIX timers instead of clock_nanosleep.\n"
++#ifdef __QNX__
++	       "         --qnx-pulse       QNX: wait for a periodic kernel timer pulse on a private\n"
++	       "                           channel (TimerCreate + MsgReceivePulse) instead of\n"
++	       "                           clock_nanosleep; the pulse runs at the thread's priority\n"
++#endif
+ 		);
+ 	if (error)
+ 		exit(EXIT_FAILURE);
+@@ -1147,6 +1231,7 @@ enum option_values {
+ 	OPT_DBGCYCLIC, OPT_POLICY, OPT_HELP, OPT_NUMOPTS,
+ 	OPT_ALIGNED, OPT_SECALIGNED, OPT_LAPTOP, OPT_SMI,
+ 	OPT_TRACEMARK, OPT_POSIX_TIMERS, OPT_DEEPEST_IDLE_STATE,
++	OPT_QNX_PULSE,
+ };
+ 
+ /* Process commandline options */
+@@ -1203,6 +1288,7 @@ static void process_options(int argc, char *argv[], int max_cpus)
+ 			{"help",             no_argument,       NULL, OPT_HELP },
+ 			{"posix_timers",     no_argument,	NULL, OPT_POSIX_TIMERS },
+ 			{"deepest-idle-state", required_argument,	NULL, OPT_DEEPEST_IDLE_STATE },
++			{"qnx-pulse",        no_argument,       NULL, OPT_QNX_PULSE },
+ 			{NULL, 0, NULL, 0 },
+ 		};
+ 		int c = getopt_long(argc, argv, "a::A::b:c:d:D:F:h:H:i:l:MNo:p:mqrRsSt::uvx",
+@@ -1413,9 +1499,19 @@ static void process_options(int argc, char *argv[], int max_cpus)
+ 		case OPT_DEEPEST_IDLE_STATE:
+ 			deepest_idle_state = atoi(optarg);
+ 			break;
++		case OPT_QNX_PULSE:
++#ifdef __QNX__
++			use_nanosleep = MODE_QNX_PULSE;
++#else
++			fatal("--qnx-pulse is only available on QNX\n");
++#endif
++			break;
+ 		}
+ 	}
+ 
++	if (use_nanosleep == MODE_QNX_PULSE && use_system)
++		fatal("--qnx-pulse cannot be combined with -s/--system\n");
++
+ 	if ((use_system == MODE_SYS_OFFSET) && (use_nanosleep == MODE_CYCLIC)) {
+ 		warn("The system option requires clock_nanosleep\n");
+ 		warn("and is not compatible with posix_timers\n");
+-- 
+2.53.0
+

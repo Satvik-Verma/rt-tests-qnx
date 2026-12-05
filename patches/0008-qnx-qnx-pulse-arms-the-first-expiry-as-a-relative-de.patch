@@ -1,0 +1,74 @@
+From d6a2389bb4dbcd75a912a7cc4113bfde53abd277 Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:40:15 -0800
+Subject: [PATCH 08/11] qnx: --qnx-pulse arms the first expiry as a relative
+ delay (TIMER_ABSTIME is an epoch date on QNX) and polls stale pulses with an
+ immediate timeout
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cyclictest/cyclictest.8 |  2 +-
+ src/cyclictest/cyclictest.c | 19 ++++++++++++-------
+ 2 files changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/src/cyclictest/cyclictest.8 b/src/cyclictest/cyclictest.8
+index 56ba35e..ec55df9 100644
+--- a/src/cyclictest/cyclictest.8
++++ b/src/cyclictest/cyclictest.8
+@@ -139,7 +139,7 @@ ability (root has it).
+ .B \-\-qnx\-pulse
+ QNX only. Each measurement thread creates a private channel and a periodic kernel timer
+ (ChannelCreate, ConnectAttach, TimerCreate with a SIGEV_PULSE event at the thread's own
+-priority, TimerSettime with an absolute first expiry and the interval as period) and waits
++priority, TimerSettime with the first expiry and the interval as period) and waits
+ for each expiry in MsgReceivePulse instead of clock_nanosleep. This is how QNX applications
+ usually run periodic work. Latency is measured the same way: the time the thread runs
+ after the expiry it waited for. Pulses left queued by an overrun are dropped and counted.
+diff --git a/src/cyclictest/cyclictest.c b/src/cyclictest/cyclictest.c
+index a7e9446..c158bf5 100644
+--- a/src/cyclictest/cyclictest.c
++++ b/src/cyclictest/cyclictest.c
+@@ -810,9 +810,15 @@ static void *timerthread(void *param)
+ #ifdef __QNX__
+ 	if (par->mode == MODE_QNX_PULSE) {
+ 		struct _itimer it;
+-
+-		/* Absolute first expiry at 'next', then periodic: no re-arming in the loop. */
+-		it.nsec = (uint64_t)next.tv_sec * NSEC_PER_SEC + next.tv_nsec;
++		struct timespec t;
++		int64_t delay;
++
++		/* First expiry at 'next', then periodic: no re-arming in the loop.
++		 * TimerSettime(TIMER_ABSTIME) takes a date since the Unix epoch whatever the
++		 * timer's clock, so a CLOCK_MONOTONIC 'next' must be armed as a relative delay. */
++		clock_gettime(par->clock, &t);
++		delay = ((int64_t)next.tv_sec - t.tv_sec) * NSEC_PER_SEC + (next.tv_nsec - t.tv_nsec);
++		it.nsec = delay > 0 ? (uint64_t)delay : 1;
+ 		it.interval_nsec = (uint64_t)interval.tv_sec * NSEC_PER_SEC + interval.tv_nsec;
+ 		if (qnx_hrt) {
+ 			struct _itimer tol = { .nsec = 1, .interval_nsec = 0 };
+@@ -821,7 +827,7 @@ static void *timerthread(void *param)
+ 				fatal("timerthread%d: TimerSettime(TIMER_TOLERANCE) failed: %s\n",
+ 				      par->cpu, strerror(errno));
+ 		}
+-		if (TimerSettime(pulse_timer, TIMER_ABSTIME, &it, NULL) == -1)
++		if (TimerSettime(pulse_timer, 0, &it, NULL) == -1)
+ 			fatal("timerthread%d: TimerSettime failed: %s\n", par->cpu, strerror(errno));
+ 	}
+ #endif
+@@ -996,10 +1002,9 @@ static void *timerthread(void *param)
+ 		/* Periods skipped above (an overrun) left their pulses queued; they belong
+ 		 * to expiries already in the past, so drop them instead of measuring them. */
+ 		if (par->mode == MODE_QNX_PULSE) {
+-			uint64_t zero = 0;
+-
+ 			for (;;) {
+-				TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &zero, NULL);
++				/* NULL ntime: an immediate timeout, so this only polls */
++				TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, NULL, NULL);
+ 				if (MsgReceivePulse(pulse_chid, &pulse, sizeof(pulse), NULL) == -1)
+ 					break;
+ 				pulse_stale++;
+-- 
+2.53.0
+

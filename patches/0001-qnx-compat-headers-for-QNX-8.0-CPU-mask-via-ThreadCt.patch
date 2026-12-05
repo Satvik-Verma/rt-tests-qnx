@@ -1,0 +1,232 @@
+From 12938e1d9b257f8800adb66990869531065bbf32 Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:15:32 -0800
+Subject: [PATCH 01/11] qnx: compat headers for QNX 8.0 (CPU mask via ThreadCtl
+ runmask, libnuma subset, empty sys/syscall.h)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/qnx/numa.h        |  82 ++++++++++++++++++++++++++++++++
+ src/qnx/qnx-compat.h  | 107 ++++++++++++++++++++++++++++++++++++++++++
+ src/qnx/sys/syscall.h |   6 +++
+ 3 files changed, 195 insertions(+)
+ create mode 100644 src/qnx/numa.h
+ create mode 100644 src/qnx/qnx-compat.h
+ create mode 100644 src/qnx/sys/syscall.h
+
+diff --git a/src/qnx/numa.h b/src/qnx/numa.h
+new file mode 100644
+index 0000000..d14fa89
+--- /dev/null
++++ b/src/qnx/numa.h
+@@ -0,0 +1,82 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * QNX 8.0 port of rt-tests: a tiny stand-in for the parts of libnuma the tests use.
++ * QNX has no libnuma, so NUMA mode is reported as unavailable (numa_available() == -1)
++ * and the bitmask helpers work on one 64-bit CPU mask, which is enough for -a/--affinity.
++ */
++#ifndef RT_QNX_NUMA_H
++#define RT_QNX_NUMA_H
++#include <stdlib.h>
++#include <string.h>
++#include <ctype.h>
++#include <errno.h>
++#include <sys/types.h>
++#include "qnx-compat.h"
++
++struct bitmask { unsigned long long bits; };
++
++static inline int numa_available(void) { return -1; }
++
++static inline struct bitmask *numa_allocate_cpumask(void)
++{
++	return calloc(1, sizeof(struct bitmask));
++}
++static inline void numa_bitmask_free(struct bitmask *m) { free(m); }
++static inline struct bitmask *numa_bitmask_setbit(struct bitmask *m, unsigned int i)
++{ if (i < 64) m->bits |= 1ULL << i; return m; }
++static inline struct bitmask *numa_bitmask_clearbit(struct bitmask *m, unsigned int i)
++{ if (i < 64) m->bits &= ~(1ULL << i); return m; }
++static inline int numa_bitmask_isbitset(const struct bitmask *m, unsigned int i)
++{ return i < 64 && ((m->bits >> i) & 1ULL); }
++static inline unsigned int numa_bitmask_weight(const struct bitmask *m)
++{ return __builtin_popcountll(m->bits); }
++
++static inline int numa_sched_getaffinity(pid_t pid, struct bitmask *m)
++{
++	cpu_set_t s;
++	if (sched_getaffinity(pid, sizeof(s), &s))
++		return -1;
++	m->bits = s.bits;
++	return 0;
++}
++static inline int numa_sched_setaffinity(pid_t pid, struct bitmask *m)
++{
++	cpu_set_t s = { m->bits };
++	return sched_setaffinity(pid, sizeof(s), &s);
++}
++
++/* libnuma syntax subset: "N", "N-M", comma lists, a leading '!' (all but) and
++ * a leading '+' (relative to the current mask, same as absolute here). */
++static inline struct bitmask *numa_parse_cpustring_all(const char *str)
++{
++	struct bitmask *m = numa_allocate_cpumask();
++	const char *p = str;
++	int invert = 0, n = rt_qnx_ncpus();
++	if (!m) return NULL;
++	if (*p == '!') { invert = 1; p++; }
++	if (*p == '+') p++;
++	while (*p) {
++		char *e; long a = strtol(p, &e, 10), b;
++		if (e == p) goto bad;
++		b = a;
++		if (*e == '-') { p = e + 1; b = strtol(p, &e, 10); if (e == p) goto bad; }
++		if (a < 0 || b < a || b >= 64) goto bad;
++		for (; a <= b; a++) m->bits |= 1ULL << a;
++		p = e;
++		if (*p == ',') p++; else if (*p) goto bad;
++	}
++	if (invert) m->bits = ~m->bits;
++	m->bits &= rt_qnx_all_cpus();
++	(void)n;
++	return m;
++bad:
++	free(m);
++	return NULL;
++}
++
++/* NUMA placement: never reached, because numa_available() is -1. */
++static inline int numa_run_on_node(int node) { (void)node; errno = ENOSYS; return -1; }
++static inline int numa_node_of_cpu(int cpu) { (void)cpu; return 0; }
++static inline void *numa_alloc_onnode(size_t sz, int node) { (void)node; return malloc(sz); }
++static inline void numa_free(void *p, size_t sz) { (void)sz; free(p); }
++#endif
+diff --git a/src/qnx/qnx-compat.h b/src/qnx/qnx-compat.h
+new file mode 100644
+index 0000000..dc2ceec
+--- /dev/null
++++ b/src/qnx/qnx-compat.h
+@@ -0,0 +1,107 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * QNX 8.0 port of rt-tests: the small set of Linux/glibc interfaces the tests use,
++ * mapped onto QNX Neutrino. Force-included with -include on QNX builds only.
++ *
++ *   cpu_set_t, CPU_*            -> a 64-bit CPU mask (QNX runmask)
++ *   sched_getaffinity()         -> ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET) read-back
++ *   sched_setaffinity(),
++ *   pthread_setaffinity_np()    -> ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET_INHERIT)
++ *                                  (calling thread only, which is how the tests use it)
++ *   gettid()                    -> QNX gettid() from <sys/process.h>
++ */
++#ifndef RT_QNX_COMPAT_H
++#define RT_QNX_COMPAT_H
++#ifdef __QNX__
++#include <errno.h>
++#include <string.h>
++#include <strings.h>
++#include <pthread.h>
++#include <sys/neutrino.h>
++#include <sys/syspage.h>
++#include <sys/process.h>
++
++#ifndef bzero
++#define bzero(p, n) memset((p), 0, (n))
++#endif
++
++/* Linux-only policies: values QNX does not use, so sched_setscheduler() refuses them. */
++#ifndef SCHED_BATCH
++#define SCHED_BATCH 100
++#endif
++#ifndef SCHED_IDLE
++#define SCHED_IDLE 101
++#endif
++
++#ifndef CPU_SETSIZE
++#define CPU_SETSIZE 64
++typedef struct { unsigned long long bits; } cpu_set_t;
++#define CPU_ZERO(s)      ((s)->bits = 0ULL)
++#define CPU_SET(c, s)    ((s)->bits |= (1ULL << (c)))
++#define CPU_CLR(c, s)    ((s)->bits &= ~(1ULL << (c)))
++#define CPU_ISSET(c, s)  (((s)->bits >> (c)) & 1ULL)
++#define CPU_COUNT(s)     __builtin_popcountll((s)->bits)
++#endif
++
++static inline int rt_qnx_ncpus(void) { return _syspage_ptr->num_cpu; }
++
++static inline unsigned long long rt_qnx_all_cpus(void)
++{
++	int n = rt_qnx_ncpus();
++	return n >= 64 ? ~0ULL : ((1ULL << n) - 1);
++}
++
++/* Read this thread's runmask without changing it: with *data == 0,
++ * _NTO_TCTL_RUNMASK_GET_AND_SET returns the current mask and changes nothing. */
++static inline int rt_qnx_get_runmask(unsigned long long *mask)
++{
++	unsigned m = 0;
++	if (ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &m) == -1)
++		return -1;
++	*mask = m ? (unsigned long long)m : rt_qnx_all_cpus();
++	return 0;
++}
++
++/* Set the runmask of the calling thread and of threads it creates afterwards.
++ * struct _thread_runmask: size (exactly RMSK_SIZE(num_cpu)), runmask[size], inherit_mask[size]. */
++static inline int rt_qnx_set_runmask(unsigned long long mask)
++{
++	int n = RMSK_SIZE(rt_qnx_ncpus()), i;
++	int buf[1 + 2 * 2];
++	if (n > 2) { errno = EINVAL; return -1; }
++	memset(buf, 0, sizeof(buf));
++	buf[0] = n;
++	for (i = 0; i < n; i++) {
++		buf[1 + i] = (int)(unsigned)(mask >> (32 * i));
++		buf[1 + n + i] = buf[1 + i];
++	}
++	if (ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET_INHERIT, buf) == -1)
++		return -1;
++	return 0;
++}
++
++static inline int sched_getaffinity(pid_t pid, size_t sz, cpu_set_t *set)
++{
++	(void)pid; (void)sz;
++	unsigned long long m;
++	if (rt_qnx_get_runmask(&m))
++		return -1;
++	set->bits = m & rt_qnx_all_cpus();
++	return 0;
++}
++
++static inline int sched_setaffinity(pid_t pid, size_t sz, const cpu_set_t *set)
++{
++	(void)pid; (void)sz;
++	return rt_qnx_set_runmask(set->bits);
++}
++
++static inline int pthread_setaffinity_np(pthread_t t, size_t sz, const cpu_set_t *set)
++{
++	(void)sz;
++	if (!pthread_equal(t, pthread_self()))
++		return ENOTSUP;
++	return rt_qnx_set_runmask(set->bits) ? errno : 0;
++}
++#endif /* __QNX__ */
++#endif
+diff --git a/src/qnx/sys/syscall.h b/src/qnx/sys/syscall.h
+new file mode 100644
+index 0000000..6a72ba3
+--- /dev/null
++++ b/src/qnx/sys/syscall.h
+@@ -0,0 +1,6 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* QNX 8.0 port: QNX has no Linux syscall numbers. Kept empty on purpose so the
++ * Linux-only paths (#ifdef __NR_...) compile out. */
++#ifndef RT_QNX_SYS_SYSCALL_H
++#define RT_QNX_SYS_SYSCALL_H
++#endif
+-- 
+2.53.0
+

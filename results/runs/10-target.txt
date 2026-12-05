@@ -1,0 +1,10 @@
+$ uname -a; pidin info | head -4; ./cyclictest -m -p 80 -q -t1 -i 1000 -l 10
+QNX blockmap 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+CPU:X86_64 Release:8.0.0  FreeMem:860MB/1023MB BootTime:Dec 05 16:33:23 UTC 2026
+Processes: 22, Threads: 115
+Processor1: 686 AMD 686 F6M6S3 3689MHz FPU 
+Processor2: 686 AMD 686 F6M6S3 3689MHz FPU 
+WARN: stat /dev/cpu_dma_latency failed: No such file or directory
+# QNX clock period: 100000 ns
+T: 0 (    2) P:80 I:1000 C:     10 Min:    121 Act:  328 Avg:  514 Max:    1336
+exit 0

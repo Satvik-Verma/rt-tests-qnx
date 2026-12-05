@@ -1,0 +1,5 @@
+$ ./cyclictest -m -p 80 -q -t1 -i 1000 -l 10000
+WARN: stat /dev/cpu_dma_latency failed: No such file or directory
+# QNX clock period: 100000 ns
+T: 0 (    2) P:80 I:1000 C:  10000 Min:      3 Act: 1497 Avg:  325 Max:   17250
+exit 0

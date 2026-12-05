@@ -1,0 +1,6 @@
+$ time ./hackbench -l 100
+Running in process mode with 10 groups using 40 file descriptors each (== 400 tasks)
+Each sender will pass 100 messages of 100 bytes
+Time: 45.942
+   48.53s real    25.20s user     0.00s system
+exit 0

@@ -1,0 +1,71 @@
+From e38ff56c628cbf95143a04188c083e0ba56584a9 Mon Sep 17 00:00:00 2001
+From: Satvik-Verma <65223530+Satvik-Verma@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:43:49 -0800
+Subject: [PATCH 09/11] qnx: --qnx-pulse drops a pulse that arrives before its
+ period (a late pulse of a skipped period) instead of polling for stale pulses
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cyclictest/cyclictest.c | 32 ++++++++++++++------------------
+ 1 file changed, 14 insertions(+), 18 deletions(-)
+
+diff --git a/src/cyclictest/cyclictest.c b/src/cyclictest/cyclictest.c
+index c158bf5..92f1b3c 100644
+--- a/src/cyclictest/cyclictest.c
++++ b/src/cyclictest/cyclictest.c
+@@ -886,10 +886,19 @@ static void *timerthread(void *param)
+ 
+ #ifdef __QNX__
+ 		case MODE_QNX_PULSE:
+-			if (MsgReceivePulse(pulse_chid, &pulse, sizeof(pulse), NULL) == -1) {
+-				if (errno != EINTR)
+-					warn("MsgReceivePulse failed: %s\n", strerror(errno));
+-				goto out;
++			/* A timer expiry never comes before its time, so a pulse that arrives
++			 * before 'next' belongs to a period the overrun check below already
++			 * skipped (its pulse was delivered late): drop it and wait again. */
++			for (;;) {
++				if (MsgReceivePulse(pulse_chid, &pulse, sizeof(pulse), NULL) == -1) {
++					if (errno != EINTR)
++						warn("MsgReceivePulse failed: %s\n", strerror(errno));
++					goto out;
++				}
++				clock_gettime(par->clock, &now);
++				if (!tsgreater(&next, &now))
++					break;
++				pulse_stale++;
+ 			}
+ 			break;
+ #endif
+@@ -998,19 +1007,6 @@ static void *timerthread(void *param)
+ 			next.tv_nsec += interval.tv_nsec;
+ 			tsnorm(&next);
+ 		}
+-#ifdef __QNX__
+-		/* Periods skipped above (an overrun) left their pulses queued; they belong
+-		 * to expiries already in the past, so drop them instead of measuring them. */
+-		if (par->mode == MODE_QNX_PULSE) {
+-			for (;;) {
+-				/* NULL ntime: an immediate timeout, so this only polls */
+-				TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, NULL, NULL);
+-				if (MsgReceivePulse(pulse_chid, &pulse, sizeof(pulse), NULL) == -1)
+-					break;
+-				pulse_stale++;
+-			}
+-		}
+-#endif
+ 
+ 		if (par->max_cycles && par->max_cycles == stat->cycles)
+ 			break;
+@@ -1038,7 +1034,7 @@ out:
+ 	if (pulse_chid != -1)
+ 		ChannelDestroy(pulse_chid);
+ 	if (pulse_stale)
+-		warn("thread %d: %lu timer pulses dropped after overruns\n", par->tnum, pulse_stale);
++		warn("thread %d: %lu late pulses of skipped periods dropped\n", par->tnum, pulse_stale);
+ #endif
+ 
+ 	if (par->mode == MODE_SYS_ITIMER) {
+-- 
+2.53.0
+

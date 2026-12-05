@@ -1,0 +1,5 @@
+$ ./cyclictest -m -p 80 -q -t1 -i 1000 -l 10 --clock-period=100000
+WARN: stat /dev/cpu_dma_latency failed: No such file or directory
+FATAL: QNX 8.0+ cannot change the tick at run time (ClockPeriod: Not supported).
+       Boot procnto with -C 10000 (Hz) for a 100000 ns tick, or use --qnx-hrt.
+exit 1
