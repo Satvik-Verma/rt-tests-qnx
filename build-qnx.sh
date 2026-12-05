@@ -37,5 +37,5 @@ for A in ${*:-x86_64 aarch64le}; do
   done
   $CC $CFLAGS -I"$SRC/src/cyclictest" "$SRC/src/cyclictest/cyclictest.c" $LIB -o "$OUT/cyclictest" -lm
   $CC $CFLAGS "$SRC/src/hackbench/hackbench.c" $LIB -o "$OUT/hackbench" -lm -lsocket
-  echo "built $OUT: cyclictest hackbench"
+  echo "built out/$A: cyclictest hackbench"
 done
