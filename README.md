@@ -41,13 +41,12 @@ Needs: Linux host, git, QNX SDP 8.0 (`qcc`, `mkifs`, `mkqnximage`), QEMU for a t
 source ~/qnx800/qnxsdp-env.sh
 ./build-qnx.sh                     # out/x86_64/{cyclictest,hackbench}, out/aarch64le/{...}
 
-# a QEMU test image (any directory; the key is used for ssh)
-mkdir -p ~/qnxvm && cd ~/qnxvm
-ssh-keygen -t ed25519 -N '' -f key
-mkqnximage --type=qemu --arch=x86_64 --ssh-ident=key.pub --hostname=rt --noprompt
-cd -
+# a QEMU test image; mkqnximage needs an empty directory, so the ssh key lives next to it
+mkdir -p ~/qnxvm/image
+ssh-keygen -t ed25519 -N '' -f ~/qnxvm/key
+(cd ~/qnxvm/image && mkqnximage --type=qemu --arch=x86_64 --ssh-ident=../key.pub --hostname=rttests --noprompt)
 
-export VM_DIR=~/qnxvm VM_KEY=~/qnxvm/key
+export VM_DIR=~/qnxvm/image VM_KEY=~/qnxvm/key
 tools/vm.sh tick 10000             # optional: a 100 us system tick instead of the 1 ms default
 tools/vm.sh start
 tools/vm.sh push out/x86_64/cyclictest out/x86_64/hackbench

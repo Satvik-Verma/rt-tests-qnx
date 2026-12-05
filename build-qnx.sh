@@ -17,7 +17,9 @@ command -v qcc >/dev/null || { echo "qcc not on PATH after loading the QNX envir
 
 if [ ! -d "$SRC/.git" ]; then
   mkdir -p "$HERE/build"
-  git clone -q --depth 1 --branch "$UPSTREAM_TAG" "$UPSTREAM_URL" "$SRC"
+  git init -q "$SRC"
+  git -C "$SRC" fetch -q --depth 1 "$UPSTREAM_URL" tag "$UPSTREAM_TAG"
+  git -C "$SRC" -c advice.detachedHead=false checkout -q "$UPSTREAM_TAG"
   git -C "$SRC" -c user.name=build -c user.email=build@localhost am -q "$HERE"/patches/*.patch
   echo "upstream $UPSTREAM_TAG cloned, $(ls "$HERE"/patches/*.patch | wc -l) patches applied"
 fi
