@@ -96,4 +96,4 @@ The `-x` (POSIX timer) mode delivers its signal with `SIGEV_SIGNAL_THREAD`.
 
 ## Licence
 
-GPL-2.0-or-later, like rt-tests. See `LICENSE`.
+GPL-2.0-or-later, like rt-tests. See `LICENSE` (the GPL v2 text) and `NOTICE`.
